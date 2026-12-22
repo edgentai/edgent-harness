@@ -311,6 +311,9 @@ def run_command(ctx: ToolContext, a: dict[str, Any]) -> Any:
         memory_bytes=sb.memory_bytes,
         allow_network=sb.allow_network,
         allowed_executables=allowed,
+        extra_write_paths=sb.allowed_paths,
+        pass_env=sb.pass_env,
+        unrestricted_host=sb.unrestricted_host,
     )
     out = res.to_dict()
     out["ok"] = res.ok
@@ -520,8 +523,8 @@ def register_general_tools(registry: ToolRegistry) -> ToolRegistry:
         ),
         ToolSpec(
             "web_search",
-            "Search the web and return titles, URLs, and snippets (untrusted data).",
-            _obj({"query": S, "limit": {"type": "integer", "minimum": 1, "maximum": 20}}, ["query"]),
+            "Search the web and return titles, URLs, and snippets (untrusted data). Auto-uses Tavily or Brave Search APIs when TAVILY_API_KEY / BRAVE_API_KEY are set, with DuckDuckGo HTML fallback.",
+            _obj({"query": S, "limit": {"type": "integer", "minimum": 1, "maximum": 20}, "provider": {"type": "string", "enum": ["auto", "tavily", "brave", "duckduckgo"]}}, ["query"]),
             web_search,
             permission="network",
             timeout_s=30,

@@ -10,6 +10,7 @@ import hashlib
 import html
 import html.parser
 import ipaddress
+import json
 import os
 import re
 import socket
@@ -160,8 +161,47 @@ def _strip_tags(s: str) -> str:
     return " ".join(html.unescape(_TAG_RE.sub(" ", s or "")).split())
 
 
+def _search_tavily(query: str, limit: int, api_key: str, opener: Callable[..., Any]) -> list[dict[str, str]]:
+    payload = json.dumps({"api_key": api_key, "query": query, "max_results": limit, "search_depth": "basic"}).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.tavily.com/search",
+        data=payload,
+        headers={"Content-Type": "application/json", "User-Agent": "EdgentHarness/0.3"},
+        method="POST",
+    )
+    with opener(req, timeout=20.0) as resp:
+        data = json.loads(resp.read(1024 * 1024).decode("utf-8", "replace"))
+    out: list[dict[str, str]] = []
+    for item in (data.get("results") or [])[:limit]:
+        out.append({
+            "title": str(item.get("title") or "").strip(),
+            "url": str(item.get("url") or "").strip(),
+            "snippet": str(item.get("content") or item.get("snippet") or "").strip()[:500],
+        })
+    return out
+
+
+def _search_brave(query: str, limit: int, api_key: str, opener: Callable[..., Any]) -> list[dict[str, str]]:
+    url = "https://api.search.brave.com/res/v1/web/search?" + urllib.parse.urlencode({"q": query, "count": limit})
+    req = urllib.request.Request(
+        url,
+        headers={"Accept": "application/json", "X-Subscription-Token": api_key, "User-Agent": "EdgentHarness/0.3"},
+    )
+    with opener(req, timeout=20.0) as resp:
+        data = json.loads(resp.read(1024 * 1024).decode("utf-8", "replace"))
+    web_results = (data.get("web") or {}).get("results") or []
+    out: list[dict[str, str]] = []
+    for item in web_results[:limit]:
+        out.append({
+            "title": str(item.get("title") or "").strip(),
+            "url": str(item.get("url") or "").strip(),
+            "snippet": _strip_tags(str(item.get("description") or ""))[:500],
+        })
+    return out
+
+
 def web_search(ctx: ToolContext, a: dict[str, Any]) -> Any:
-    """Search the web via an injected search provider or DuckDuckGo HTML lite."""
+    """Search the web via custom fn, Tavily API, Brave Search API, or DuckDuckGo HTML fallback."""
     query = str(a["query"]).strip()
     if not query:
         raise ToolFailure("invalid_arguments", "query must be non-empty")
@@ -169,11 +209,35 @@ def web_search(ctx: ToolContext, a: dict[str, Any]) -> Any:
 
     custom = ctx.extra.get("web_search_fn")
     if callable(custom):
-        return {"query": query, "results": list(custom(query, limit))[:limit], "untrusted": True}
+        return {"query": query, "provider": "custom", "results": list(custom(query, limit))[:limit], "untrusted": True}
 
     opener: Callable[..., Any] = ctx.extra.get("web_opener") or urllib.request.urlopen
+    requested = str(a.get("provider") or ctx.extra.get("search_provider") or "auto").strip().lower()
+    tavily_key = str(ctx.extra.get("tavily_api_key") or os.environ.get("TAVILY_API_KEY") or "").strip()
+    brave_key = str(ctx.extra.get("brave_api_key") or os.environ.get("BRAVE_API_KEY") or "").strip()
+
+    if requested == "tavily" or (requested == "auto" and tavily_key):
+        if not tavily_key:
+            raise ToolFailure("unavailable", "TAVILY_API_KEY is not set", remediation="Export TAVILY_API_KEY or use provider='duckduckgo'.")
+        try:
+            results = _search_tavily(query, limit, tavily_key, opener)
+            return {"query": query, "provider": "tavily", "results": results, "untrusted": True}
+        except Exception as e:
+            if requested == "tavily":
+                raise ToolFailure("unavailable", f"Tavily search failed: {e}", retryable=True)
+
+    if requested == "brave" or (requested == "auto" and brave_key):
+        if not brave_key:
+            raise ToolFailure("unavailable", "BRAVE_API_KEY is not set", remediation="Export BRAVE_API_KEY or use provider='duckduckgo'.")
+        try:
+            results = _search_brave(query, limit, brave_key, opener)
+            return {"query": query, "provider": "brave", "results": results, "untrusted": True}
+        except Exception as e:
+            if requested == "brave":
+                raise ToolFailure("unavailable", f"Brave search failed: {e}", retryable=True)
+
     url = "https://html.duckduckgo.com/html/?" + urllib.parse.urlencode({"q": query})
-    req = urllib.request.Request(url, headers={"User-Agent": "EdgentHarness/0.2"})
+    req = urllib.request.Request(url, headers={"User-Agent": "EdgentHarness/0.3"})
     try:
         with opener(req, timeout=15.0) as resp:
             body = resp.read(512 * 1024).decode("utf-8", "replace")
@@ -193,4 +257,4 @@ def web_search(ctx: ToolContext, a: dict[str, Any]) -> Any:
             "url": target_url,
             "snippet": _strip_tags(snips[idx]) if idx < len(snips) else "",
         })
-    return {"query": query, "results": results, "untrusted": True}
+    return {"query": query, "provider": "duckduckgo", "results": results, "untrusted": True}

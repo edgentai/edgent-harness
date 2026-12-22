@@ -91,17 +91,28 @@ class BackgroundTaskManager:
         self._tasks: dict[str, BackgroundTask] = {}
         self._lock = threading.Lock()
 
-    def start(self, command: str, cwd: str, *, allow_network: bool = False, cpu_seconds: int = 300, memory_bytes: int = 1 << 30) -> dict[str, Any]:
+    def start(
+        self,
+        command: str,
+        cwd: str,
+        *,
+        allow_network: bool = False,
+        cpu_seconds: int = 300,
+        memory_bytes: int = 1 << 30,
+        extra_write_paths: tuple[str, ...] | list[str] = (),
+        pass_env: tuple[str, ...] | list[str] = (),
+        unrestricted_host: bool = False,
+    ) -> dict[str, Any]:
         tid = f"bg_{uuid.uuid4().hex[:8]}"
         log_dir = ensure_dir(os.path.join(self.workspace_path, ".edgent", "tasks"))
         log_abs = os.path.join(log_dir, f"{tid}.log")
         log_rel = os.path.relpath(log_abs, self.workspace_path)
         argv = [_shell_executable(), "-c", command]
-        if not allow_network:
+        if not allow_network and not unrestricted_host:
             if _can_unshare():
                 argv = [which("unshare") or "unshare", "-n", *argv]
             elif _can_sandbox_exec():
-                argv = [which("sandbox-exec") or "sandbox-exec", "-p", _macos_sandbox_profile(self.workspace_path), *argv]
+                argv = [which("sandbox-exec") or "sandbox-exec", "-p", _macos_sandbox_profile(self.workspace_path, extra_write_paths), *argv]
         lf = open(log_abs, "w+", encoding="utf-8", errors="replace")
         proc = subprocess.Popen(
             argv,
@@ -109,8 +120,8 @@ class BackgroundTaskManager:
             stdin=subprocess.DEVNULL,
             stdout=lf,
             stderr=subprocess.STDOUT,
-            env=_scrubbed_env(self.workspace_path),
-            preexec_fn=_limits(cpu_seconds, memory_bytes) if os.name == "posix" else None,
+            env=_scrubbed_env(self.workspace_path, pass_env=pass_env, inherit_host_env=unrestricted_host),
+            preexec_fn=_limits(cpu_seconds, memory_bytes) if (os.name == "posix" and not unrestricted_host) else None,
         )
         task = BackgroundTask(tid, command, cwd, log_rel, proc, _log_file=lf)
         with self._lock:
@@ -189,20 +200,30 @@ def bash_tool(ctx: ToolContext, a: dict[str, Any]) -> Any:
         raise ToolFailure("not_found", f"working directory does not exist: {cur_rel}")
 
     sb = ctx.config.sandbox
-    allow_net = bool(a.get("allow_network", sb.allow_network))
+    unrestricted = bool(sb.unrestricted_host)
+    allow_net = unrestricted or bool(a.get("allow_network", sb.allow_network))
     if bool(a.get("background", False)):
-        return _task_mgr(ctx).start(cmd, cwd, allow_network=allow_net, cpu_seconds=max(sb.cpu_seconds, 300), memory_bytes=sb.memory_bytes)
+        return _task_mgr(ctx).start(
+            cmd,
+            cwd,
+            allow_network=allow_net,
+            cpu_seconds=max(sb.cpu_seconds, 300),
+            memory_bytes=sb.memory_bytes,
+            extra_write_paths=sb.allowed_paths,
+            pass_env=sb.pass_env,
+            unrestricted_host=unrestricted,
+        )
 
     timeout = min(float(a.get("timeout_s", sb.timeout_s)), 600.0)
     # Track cwd changes via a sentinel marker appended after the user command.
     sentinel = f"__EDGENT_CWD_{uuid.uuid4().hex[:8]}__"
     wrapped = f"{cmd}\n__edg_rc=$?\nprintf '\\n{sentinel}%s\\n' \"$PWD\"\nexit $__edg_rc"
     argv = [_shell_executable(), "-c", wrapped]
-    if not allow_net:
+    if not allow_net and not unrestricted:
         if _can_unshare():
             argv = [which("unshare") or "unshare", "-n", *argv]
         elif _can_sandbox_exec():
-            argv = [which("sandbox-exec") or "sandbox-exec", "-p", _macos_sandbox_profile(ctx.workspace.path), *argv]
+            argv = [which("sandbox-exec") or "sandbox-exec", "-p", _macos_sandbox_profile(ctx.workspace.path, sb.allowed_paths), *argv]
 
     env_extra: dict[str, str] = {}
     if sb.python_executable:
@@ -216,8 +237,8 @@ def bash_tool(ctx: ToolContext, a: dict[str, Any]) -> Any:
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        env=_scrubbed_env(ctx.workspace.path, env_extra),
-        preexec_fn=_limits(max(sb.cpu_seconds, int(timeout) + 5), sb.memory_bytes) if os.name == "posix" else None,
+        env=_scrubbed_env(ctx.workspace.path, env_extra, pass_env=sb.pass_env, inherit_host_env=unrestricted),
+        preexec_fn=_limits(max(sb.cpu_seconds, int(timeout) + 5), sb.memory_bytes) if (os.name == "posix" and not unrestricted) else None,
     )
     timed_out = False
     try:

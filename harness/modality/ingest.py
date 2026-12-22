@@ -143,7 +143,6 @@ class Ingestor:
         self.store.put_json_view(art.id, "summary", {"modality": "text", "chars": len(text), "tokens_est": estimate_tokens(text), "preview": text[:200]})
 
     def _derive_document(self, art: Artifact) -> None:
-        # PDFs and office files need a converter sidecar; without one, be honest.
         if art.mime == "text/html":
             import html
             import re
@@ -155,7 +154,30 @@ class Ingestor:
             self.store.put_json_view(art.id, "chunks", text_mod.chunk(text))
             self.store.put_json_view(art.id, "summary", {"modality": "document", "format": "html", "chars": len(text), "preview": text[:200]})
             return
-        self.store.put_json_view(art.id, "summary", {"modality": "document", "format": art.mime, "note": "no text extractor configured for this format; content unverified"})
+        extracted = self.sidecars.run_document(art.path, art.mime)
+        if extracted.get("available") and extracted.get("text"):
+            text = text_mod.clean_text(str(extracted["text"]))
+            fmt = str(extracted.get("format") or art.mime)
+            self.store.put_text_view(art.id, "text", text, {"chars": len(text), "tokens_est": estimate_tokens(text), "format": fmt})
+            self.store.put_json_view(art.id, "structure", text_mod.structure(text))
+            self.store.put_json_view(art.id, "pages", text_mod.page_map(text))
+            self.store.put_json_view(art.id, "chunks", text_mod.chunk(text))
+            self.store.put_json_view(
+                art.id,
+                "summary",
+                {
+                    "modality": "document",
+                    "format": fmt,
+                    "pages": int(extracted.get("pages") or 1),
+                    "chars": len(text),
+                    "tokens_est": estimate_tokens(text),
+                    "preview": text[:200],
+                },
+            )
+            return
+        note = extracted.get("error") or extracted.get("reason") or "no text extractor configured for this format; content unverified"
+        self.store.put_text_view(art.id, "text", f"(document text unavailable: {note})")
+        self.store.put_json_view(art.id, "summary", {"modality": "document", "format": art.mime, "note": note})
 
     def _derive_image(self, art: Artifact) -> None:
         data = self.store.read_bytes(art.id)

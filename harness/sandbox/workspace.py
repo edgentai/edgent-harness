@@ -18,12 +18,24 @@ class WorkspaceEscape(Exception):
 class Workspace:
     SUBDIRS = ("inputs", "outputs", "scratch", "snapshots")
 
-    def __init__(self, root: str, run_id: str = "", *, create_subdirs: bool = True) -> None:
+    def __init__(
+        self,
+        root: str,
+        run_id: str = "",
+        *,
+        create_subdirs: bool = True,
+        allowed_paths: tuple[str, ...] | list[str] = (),
+        allow_outside_workspace: bool = False,
+    ) -> None:
         self.run_id = run_id or os.path.basename(os.path.abspath(root)) or "workspace"
         raw_path = os.path.join(root, run_id) if run_id else root
         # Canonicalise via realpath so symlinked temp roots (e.g. /var -> /private/var on macOS)
         # agree with resolve() and os.path.relpath() never emits escaping ../../ prefixes.
         self.path = os.path.realpath(ensure_dir(raw_path))
+        self.allowed_paths: tuple[str, ...] = tuple(
+            os.path.realpath(os.path.expanduser(p)) for p in allowed_paths if str(p).strip()
+        )
+        self.allow_outside_workspace = bool(allow_outside_workspace)
         self._lock = threading.Lock()
         if create_subdirs:
             for s in self.SUBDIRS:
@@ -33,9 +45,22 @@ class Workspace:
             self._write_manifest({"run_id": self.run_id, "created_at": now_iso(), "files": {}})
 
     @classmethod
-    def open(cls, directory: str, *, create_subdirs: bool = False) -> "Workspace":
+    def open(
+        cls,
+        directory: str,
+        *,
+        create_subdirs: bool = False,
+        allowed_paths: tuple[str, ...] | list[str] = (),
+        allow_outside_workspace: bool = False,
+    ) -> "Workspace":
         """Open a persistent workspace directory directly (e.g., a course or project root)."""
-        return cls(directory, run_id="", create_subdirs=create_subdirs)
+        return cls(
+            directory,
+            run_id="",
+            create_subdirs=create_subdirs,
+            allowed_paths=allowed_paths,
+            allow_outside_workspace=allow_outside_workspace,
+        )
 
     def _write_manifest(self, m: dict[str, Any]) -> None:
         tmp = self.manifest_path + ".tmp"
@@ -50,15 +75,18 @@ class Workspace:
             return json.load(f)
 
     def resolve(self, rel: str) -> str:
-        """Resolve a workspace-relative path and refuse anything that escapes."""
-        if os.path.isabs(rel):
-            cand = os.path.realpath(rel)
+        """Resolve a path inside the workspace or any explicitly allowlisted host path."""
+        expanded = os.path.expanduser(rel)
+        if os.path.isabs(expanded):
+            cand = os.path.realpath(expanded)
         else:
-            cand = os.path.realpath(os.path.join(self.path, rel))
-        root = self.path
-        if cand != root and not cand.startswith(root + os.sep):
-            raise WorkspaceEscape(f"path escapes workspace: {rel}")
-        return cand
+            cand = os.path.realpath(os.path.join(self.path, expanded))
+        if self.allow_outside_workspace:
+            return cand
+        for root in (self.path, *self.allowed_paths):
+            if cand == root or cand.startswith(root + os.sep):
+                return cand
+        raise WorkspaceEscape(f"path escapes workspace: {rel}")
 
     def write_text(self, rel: str, text: str) -> str:
         p = self.resolve(rel)
@@ -82,8 +110,9 @@ class Workspace:
 
     def delete(self, rel: str) -> bool:
         p = self.resolve(rel)
-        if p == self.path:
-            raise WorkspaceEscape("cannot delete workspace root")
+        protected = {self.path, os.path.realpath(os.sep), os.path.realpath(os.path.expanduser("~")), *self.allowed_paths}
+        if p in protected:
+            raise WorkspaceEscape(f"cannot delete protected root: {rel}")
         if not os.path.exists(p):
             return False
         if os.path.isdir(p):

@@ -33,12 +33,27 @@ def _artifact(ctx: ToolContext, artifact_id: str):
 
 def _sbx(ctx: ToolContext) -> dict[str, Any]:
     sb = ctx.config.sandbox
-    return {"cpu_seconds": sb.cpu_seconds, "memory_bytes": sb.memory_bytes, "allow_network": sb.allow_network}
+    return {
+        "cpu_seconds": sb.cpu_seconds,
+        "memory_bytes": sb.memory_bytes,
+        "allow_network": sb.allow_network,
+        "extra_write_paths": sb.allowed_paths,
+        "pass_env": sb.pass_env,
+        "unrestricted_host": sb.unrestricted_host,
+    }
 
 
 def _py_sbx(ctx: ToolContext) -> dict[str, Any]:
     sb = ctx.config.sandbox
-    return {"cpu_seconds": sb.cpu_seconds, "memory_bytes": sb.memory_bytes, "allow_network": sb.allow_network, "python_executable": sb.python_executable}
+    return {
+        "cpu_seconds": sb.cpu_seconds,
+        "memory_bytes": sb.memory_bytes,
+        "allow_network": sb.allow_network,
+        "python_executable": sb.python_executable,
+        "extra_write_paths": sb.allowed_paths,
+        "pass_env": sb.pass_env,
+        "unrestricted_host": sb.unrestricted_host,
+    }
 
 
 # ---------------------------------------------------------------- files

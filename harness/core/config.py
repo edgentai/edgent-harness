@@ -88,7 +88,10 @@ class SandboxConfig:
     timeout_s: float = 60.0
     allow_network: bool = False
     python_executable: str = ""  # override (e.g. .venv-code/bin/python with matplotlib/sklearn/torch)
-    allowed_executables: tuple[str, ...] = ("python3", "ffmpeg", "ffprobe", "tesseract")
+    allowed_executables: tuple[str, ...] = ("python3", "ffmpeg", "ffprobe", "tesseract", "pdftotext", "pandoc", "manim")
+    allowed_paths: tuple[str, ...] = ()  # opt-in extra host paths readable/writable outside workspace
+    pass_env: tuple[str, ...] = ()  # opt-in host env variable names passed through to subprocesses
+    unrestricted_host: bool = False  # opt-in full host access (bypasses workspace/network/env sandbox)
 
 
 @dataclass
@@ -143,6 +146,8 @@ class HarnessConfig:
         d = asdict(self)
         d["default_effort"] = self.default_effort.value
         d["sandbox"]["allowed_executables"] = list(self.sandbox.allowed_executables)
+        d["sandbox"]["allowed_paths"] = list(self.sandbox.allowed_paths)
+        d["sandbox"]["pass_env"] = list(self.sandbox.pass_env)
         return d
 
     @classmethod
@@ -154,8 +159,9 @@ class HarnessConfig:
             d["capabilities"] = ModelCapabilities(**d["capabilities"])
         if "sandbox" in d:
             sb = dict(d["sandbox"])
-            if "allowed_executables" in sb:
-                sb["allowed_executables"] = tuple(sb["allowed_executables"])
+            for key in ("allowed_executables", "allowed_paths", "pass_env"):
+                if key in sb:
+                    sb[key] = tuple(sb[key])
             d["sandbox"] = SandboxConfig(**sb)
         if "modality" in d:
             d["modality"] = ModalityLimits(**d["modality"])

@@ -36,6 +36,15 @@ def _config(args: argparse.Namespace) -> HarnessConfig:
         cfg.sandbox.allow_network = True
     if getattr(args, "python_bin", None):
         cfg.sandbox.python_executable = args.python_bin
+    if getattr(args, "allow_path", None):
+        merged = list(cfg.sandbox.allowed_paths) + [os.path.abspath(os.path.expanduser(p)) for p in args.allow_path if p]
+        cfg.sandbox.allowed_paths = tuple(dict.fromkeys(merged))
+    if getattr(args, "pass_env", None):
+        merged_env = list(cfg.sandbox.pass_env) + [k.strip() for k in args.pass_env if k and k.strip()]
+        cfg.sandbox.pass_env = tuple(dict.fromkeys(merged_env))
+    if getattr(args, "unrestricted_host", False):
+        cfg.sandbox.unrestricted_host = True
+        cfg.sandbox.allow_network = True
     return cfg
 
 
@@ -58,11 +67,15 @@ def _add_session_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--agents-dir", action="append", default=[], help="extra subagent .md directory (repeatable)")
     p.add_argument("--context-file", action="append", default=[], help="extra workspace context file to inject (repeatable)")
     p.add_argument("--allow-network", action="store_true", help="allow outbound network access in sandboxed bash/python")
+    p.add_argument("--allow-path", action="append", default=[], help="allow reading/writing an external host directory (repeatable)")
+    p.add_argument("--pass-env", action="append", default=[], help="pass a host environment variable into sandboxed commands (repeatable)")
+    p.add_argument("--unrestricted-host", action="store_true", help="opt-in full host access (disables workspace boundary & OS sandbox; PermissionPolicy deny rules still apply)")
     p.add_argument("--python-bin", help="Python interpreter for sandboxed code execution")
     p.add_argument("--text-tools", action="store_true", help="use sentinel-safe text tool protocol (for non-native-tool bridges)")
     p.add_argument("--single-turn-bridge", action="store_true", help="flatten multi-turn history for single-turn CLI bridges")
     p.add_argument("--max-prompt-bytes", type=int, default=110_000, help="pre-flight prompt ceiling in bytes before compaction")
     p.add_argument("--mcp-server", action="append", default=[], help="attach stdio MCP server: 'name=cmd args...' (repeatable)")
+    p.add_argument("--mcp-preset", action="append", default=[], help="attach a built-in MCP preset (playwright, filesystem, fetch, github, brave-search; repeatable)")
 
 
 def _build_client(args: argparse.Namespace, cfg: HarnessConfig):
@@ -96,17 +109,19 @@ def _build_loop(args: argparse.Namespace):
     from .sandbox.workspace import Workspace
     from .session import AgentLoop, PermissionMode, PermissionPolicy, SkillRegistry, SubagentRegistry
     from .tools.mcp_client import MCPClient
+    from .tools.mcp_presets import resolve_mcp_preset
 
     cfg = _config(args)
-    ws = Workspace.open(args.workspace, create_subdirs=False)
+    ws = Workspace.open(
+        args.workspace,
+        create_subdirs=False,
+        allowed_paths=cfg.sandbox.allowed_paths,
+        allow_outside_workspace=cfg.sandbox.unrestricted_host,
+    )
     if not getattr(args, "state_dir", None):
         cfg.state_dir = os.path.join(ws.path, ".edgent")
     skills = SkillRegistry()
-    for sd in getattr(args, "skills_dir", []):
-        skills.load_dir(sd)
     subagents = SubagentRegistry()
-    for ad in getattr(args, "agents_dir", []):
-        subagents.load_dir(ad)
 
     loop = AgentLoop(
         workspace=ws,
@@ -119,6 +134,13 @@ def _build_loop(args: argparse.Namespace):
         max_prompt_bytes=getattr(args, "max_prompt_bytes", 110_000),
         context_files=list(getattr(args, "context_file", [])),
     )
+    for sd in getattr(args, "skills_dir", []):
+        loop.skills.load_dir(sd)
+    for ad in getattr(args, "agents_dir", []):
+        loop.subagents.load_dir(ad)
+    for preset_name in getattr(args, "mcp_preset", []):
+        info = resolve_mcp_preset(preset_name, ws.path)
+        loop.attach_mcp_client(MCPClient(info["command"], server_name=info["name"], cwd=ws.path))
     for spec in getattr(args, "mcp_server", []):
         if "=" in spec:
             name, cmd_str = spec.split("=", 1)
@@ -202,6 +224,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_mcp.add_argument("--workspace", default=".", help="persistent workspace directory")
     p_mcp.add_argument("--mode", choices=["ask", "accept_edits", "auto", "plan"], default="accept_edits")
     p_mcp.add_argument("--compact", action="store_true", help="serve compact tool schemas")
+    p_mcp.add_argument("--allow-network", action="store_true", help="allow outbound network access in sandboxed bash/python")
+    p_mcp.add_argument("--allow-path", action="append", default=[], help="allow reading/writing an external host directory (repeatable)")
+    p_mcp.add_argument("--pass-env", action="append", default=[], help="pass a host environment variable into sandboxed commands (repeatable)")
+    p_mcp.add_argument("--unrestricted-host", action="store_true", help="opt-in full host access (PermissionPolicy deny rules still apply)")
 
     sub.add_parser("doctor", help="read-only check of binaries, sandbox isolation, and environment")
 
@@ -317,20 +343,26 @@ def _dispatch(args: argparse.Namespace) -> int:
         from .modality.sidecars import Sidecars
         from .sandbox.workspace import Workspace
         from .session.policy import PermissionMode, PermissionPolicy
-        from .tools import IdempotencyStore, MCPServer, ToolContext, build_default_registry, register_general_tools
+        from .tools import IdempotencyStore, MCPServer, ToolContext, build_default_registry, register_general_tools, register_media_tools
 
         cfg = _config(args)
-        ws = Workspace.open(args.workspace, create_subdirs=False)
+        ws = Workspace.open(
+            args.workspace,
+            create_subdirs=False,
+            allowed_paths=cfg.sandbox.allowed_paths,
+            allow_outside_workspace=cfg.sandbox.unrestricted_host,
+        )
         if not getattr(args, "state_dir", None):
             cfg.state_dir = os.path.join(ws.path, ".edgent")
         state_dir = cfg.state_dir
         os.makedirs(state_dir, exist_ok=True)
         store = ArtifactStore(os.path.join(state_dir, "artifacts"))
-        reg = register_general_tools(build_default_registry(IdempotencyStore(os.path.join(state_dir, "state.sqlite3"))))
+        reg = register_media_tools(register_general_tools(build_default_registry(IdempotencyStore(os.path.join(state_dir, "state.sqlite3")))))
         policy = PermissionPolicy(mode=PermissionMode(args.mode))
+        sidecars = Sidecars.auto()
         srv = MCPServer(
             reg,
-            lambda: ToolContext("mcp", "mcp", store, ws, Sidecars(), cfg, extra={"policy": policy}),
+            lambda: ToolContext("mcp", "mcp", store, ws, sidecars, cfg, extra={"policy": policy}),
             compact_schemas=args.compact,
         )
         try:

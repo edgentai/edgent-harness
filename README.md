@@ -11,7 +11,7 @@
 1. **Interactive Session Runtime (`AgentLoop`)** — a Claude Code / Antigravity-style autonomous loop with native tool calling, real-time SSE streaming, multi-breakpoint prefix caching, sandboxed `bash` & background tasks, surgical file editing, web tools, bidirectional MCP (client & server), isolated fresh-context subagents, hierarchical `AGENTS.md` / `SKILL.md` discovery, LLM-backed compaction, per-turn checkpointing & `/undo`, HITL pauses, a streaming terminal REPL, a local HTTP/SSE daemon, and a periodic heartbeat scheduler.
 2. **Verified Multimodal DAG Runtime (`Harness`)** — a crash-resumable SQLite task-DAG engine for multimodal ingestion (text, image, audio, video) into content-addressed citable artifacts, effort escalation, evidence verification, trust gating, four-tier memory, and golden-set / ablation evaluations.
 
-No third-party Python packages are required (`dependencies = []`). Optional system binaries (`ffmpeg`/`ffprobe`, `tesseract`) are detected at runtime and reported honestly when absent.
+No third-party Python packages are required (`dependencies = []`). Optional system binaries (`ffmpeg`/`ffprobe`, `tesseract`, `pdftotext`, `pandoc`, `manim`, `whisper`, `npx`) and API keys (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `TAVILY_API_KEY`, `BRAVE_API_KEY`) are detected at runtime and reported honestly when absent.
 
 ---
 
@@ -57,11 +57,13 @@ No third-party Python packages are required (`dependencies = []`). Optional syst
   - Optional **sentinel/CDATA `<edgent_call>` text protocol** (`--text-tools`) and single-turn history flattening (`--single-turn-bridge`) for non-native-tool CLI bridges, preserving LaTeX, HTML, and SVG verbatim.
 - **Claude-Code-Class General Toolset**
   - **Files**: line-range & multimodal `read_file` (attaches PNG/JPEG/GIF/WebP/BMP as native image blocks), surgical `edit_file` (exact/whitespace-tolerant anchor or `¶n` paragraph replacement with closest-match diagnostics), `write_file`, `delete_file`, `glob_files`, `search_files`, `read_numbered`.
-  - **Execution**: sandboxed `bash` (persistent `cwd`, scrubbed env, Linux `unshare -n` / macOS `sandbox-exec` network isolation, process-group timeout kill, automatic output offloading to `.edgent/tool_outputs/`), background process tools (`task_status`, `task_output`, `task_stop`), `run_python`, `run_tests`, `lint_code`, `calculate`.
-  - **Web**: `web_fetch` (SSRF private/loopback guard, stdlib HTML-to-text, `.edgent/web_cache/` persistence) and `web_search` — all tagged `UNTRUSTED_DATA`.
-  - **Bidirectional MCP (JSON-RPC 2.0 over stdio)**: expose Edgent tools to external hosts via `harness mcp`, or mount any external stdio MCP server dynamically onto Edgent via `MCPClient` (`--mcp-server`).
-- **Long-Horizon Reliability & Human-in-the-Loop**
-  - **Isolated fresh-context subagents**: built-in `explore`, `coder`, `reviewer`, `planner`, and `researcher` roles (extensible via `.md` files in `.edgent/agents/`), with `require_tool_use` grounding guards on inspection roles.
+  - **Execution & Opt-In Host Access**: sandboxed `bash` (persistent `cwd`, scrubbed env, Linux `unshare -n` / macOS `sandbox-exec` network isolation, process-group timeout kill, automatic output offloading to `.edgent/tool_outputs/`), background process tools (`task_status`, `task_output`, `task_stop`), `run_python`, `run_tests`, `lint_code`, `calculate`. Safely expand scope when needed via `--allow-path` (external directories), `--pass-env` (explicit host env vars), or `--unrestricted-host` (full host control while keeping `PermissionPolicy` deny rules enforced).
+  - **Web & Search**: `web_fetch` (SSRF private/loopback guard, stdlib HTML-to-text, `.edgent/web_cache/` persistence) and `web_search` (auto-selects Tavily via `TAVILY_API_KEY` or Brave via `BRAVE_API_KEY`, with DuckDuckGo HTML fallback) — all tagged `UNTRUSTED_DATA`.
+  - **Multimodal Ingestion & Media Creation**: `ingest_source` (pure-stdlib DOCX/PPTX/EPUB extraction, `pdftotext`/`fitz`/`pypdf` PDF extraction, `ffmpeg` video/audio ingestion, and auto-wired `Sidecars.auto()` STT via OpenAI Whisper or local `whisper` CLI), `tts_synthesize` (Gemini TTS, OpenAI TTS, or macOS `say`), `generate_image` (Gemini Image or OpenAI Images with automatic visual attachment), and `video_assemble` (9:16 Reels, 16:9 explainers, or 1:1 MP4 assembly with audio mixing, burned-in SRT/ASS subtitles, `ffprobe` validation, and midpoint preview-frame visual QA).
+  - **Bidirectional MCP & Presets (JSON-RPC 2.0 over stdio)**: expose Edgent tools to external hosts via `harness mcp`, or mount external stdio MCP servers via `--mcp-server` or one-flag presets (`--mcp-preset playwright`, `filesystem`, `fetch`, `github`, `brave-search`).
+- **Built-In Teaching, Study & Video Workflows**
+  - **Packaged Skills (progressive disclosure)**: built-in `SKILL.md` playbooks for `explaining`, `socratic-tutoring`, `study-materials`, `instagram-reels`, and `video-explainers` — indexed compactly in the prompt, loaded on demand via `load_skill`, and overrideable per user (`~/.edgent/skills/`) or per project (`<workspace>/.edgent/skills/`).
+  - **Isolated fresh-context subagents**: built-in `explore`, `coder`, `reviewer`, `planner`, `researcher`, plus domain specialists `tutor`, `examiner`, and `filmmaker` (extensible via `.md` files in `.edgent/agents/`), with `require_tool_use` grounding guards on auditing roles.
   - **Memory without vectors**: verbatim JSONL transcripts, LLM-backed structured compaction into `notes.md`, turn-aware micro-compaction for single-turn bridges, and regex/keyword `session_recall`.
   - **Runtime guardrails**: doom-loop detection, truncation auto-continuation (`length`/`max_tokens`), mid-turn cancellation (`threading.Event`), per-turn content-addressed file checkpoints with `undo()`, and clean cross-process `request_review` pause/resume.
 - **Built-In Interfaces**
@@ -81,7 +83,7 @@ cd edgent-harness
 # Optional editable install (exposes the `harness` console script)
 pip install -e . --no-build-isolation
 
-# Run the full test suite (120 tests, offline, ~5 seconds)
+# Run the full test suite (131 tests, offline, ~6 seconds)
 python3 -m unittest discover -s tests -t .
 
 # Check local binaries and sandbox isolation support
@@ -111,9 +113,15 @@ python3 -m harness \
   repl --workspace /path/to/your/project --mode accept_edits
 ```
 
-**Attach external MCP servers into the REPL:**
+**Attach external MCP servers or one-flag presets (e.g., Playwright browser control) & host access:**
 
 ```bash
+# Attach Playwright MCP for live browser automation, plus allow reading ~/Downloads
+python3 -m harness \
+  --backend anthropic --base-url https://api.anthropic.com --model claude-sonnet-4-6 --api-key "$ANTHROPIC_API_KEY" \
+  repl --workspace . --mcp-preset playwright --allow-path ~/Downloads --pass-env GEMINI_API_KEY
+
+# Or attach any custom stdio MCP server
 python3 -m harness \
   --backend anthropic --base-url https://api.anthropic.com --model claude-sonnet-4-6 --api-key "$ANTHROPIC_API_KEY" \
   repl --workspace . --mcp-server "docs=python3 -m harness mcp --workspace ../other-repo --mode plan"
@@ -233,7 +241,7 @@ print(result.status, result.answer, result.gaps)
   - `ask`: prompts for approval on `write`, `delete`, and `network` tools.
   - `accept_edits`: auto-approves workspace edits and `bash`; prompts on `delete` and `network`.
   - `auto`: auto-approves everything not matched by `policy.deny`.
-- **Environment variables**: `HARNESS_BACKEND`, `HARNESS_BASE_URL`, `HARNESS_MODEL`, `HARNESS_API_KEY`, `HARNESS_STATE_DIR`, `HARNESS_EFFORT`, `CODE_RUNNER_PYTHON`.
+- **Environment variables**: `HARNESS_BACKEND`, `HARNESS_BASE_URL`, `HARNESS_MODEL`, `HARNESS_API_KEY`, `HARNESS_STATE_DIR`, `HARNESS_EFFORT`, `CODE_RUNNER_PYTHON`, `TAVILY_API_KEY`, `BRAVE_API_KEY`, `GEMINI_API_KEY` (or `GOOGLE_API_KEY`), `OPENAI_API_KEY`, `HARNESS_STT_URL`, `HARNESS_STT_MODEL`.
 
 ---
 
@@ -262,8 +270,8 @@ Design references live in [`docs/HARNESS_ENGINEERING_PRIMER.md`](docs/HARNESS_EN
 ## Security Model & Current Limitations
 
 - **Untrusted data isolation**: File reads, shell outputs, web fetches, and artifact views are wrapped in explicit `<<<UNTRUSTED_DATA>>>` delimiters; `web_fetch` blocks loopback, private, link-local, and reserved IPs by default.
-- **Sandbox boundaries**: When `allow_network=False` (default), `bash` and `run_python` run with scrubbed credentials and network isolation via Linux `unshare -n` or macOS `sandbox-exec` (writes restricted to the workspace). For untrusted multi-tenant workloads in production, run inside a container or microVM.
-- **Optional media sidecars**: PDF/Office extraction, OCR, and STT rely on external converters/sidecars (`tesseract`, Whisper endpoint, etc.) rather than bundled binaries; missing capabilities are reported explicitly rather than guessed.
+- **Sandbox boundaries**: By default, file tools stay inside the workspace and `bash`/`run_python` run with scrubbed credentials and network isolation via Linux `unshare -n` or macOS `sandbox-exec`. You can selectively expand access with `--allow-path` and `--pass-env`, or opt into full host control with `--unrestricted-host` (`PermissionPolicy` deny rules such as `bash(rm -rf*)` remain active). For untrusted multi-tenant workloads in production, run inside a container or microVM.
+- **Optional media sidecars**: DOCX, PPTX, and EPUB extraction work out of the box with pure stdlib; PDF extraction uses `pdftotext` (poppler) or `pymupdf`/`pypdf` when installed; OCR uses `tesseract`, STT auto-wires OpenAI Whisper or local `whisper`, and TTS/image generation use `GEMINI_API_KEY`, `OPENAI_API_KEY`, or macOS `say`. Missing capabilities are reported explicitly rather than guessed.
 - **Constrained decoding**: OpenAI/vLLM `response_format` is wired for structured outputs; `strict: true` grammar-constrained tool schemas and Anthropic `output_config.format` are not yet enabled.
 
 ---

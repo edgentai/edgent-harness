@@ -6,6 +6,9 @@ General-purpose built-in subagents (modeled on Claude Code / Antigravity):
 - ``reviewer``: independent fresh-context critic/auditor with read-only + verification tools.
 - ``planner``: read-only design and planning subagent.
 - ``researcher``: web + workspace research subagent returning sourced briefs.
+- ``tutor``: adaptive pedagogical explainer & Socratic coach with verified math/code examples.
+- ``examiner``: fresh-context exam author, answer-key verifier, and mastery grader.
+- ``filmmaker``: vertical Reels (9:16) and educational explainer video producer (TTS, visuals, ffmpeg).
 
 Any user or project can drop custom ``*.md`` subagents into ``~/.edgent/agents/``
 or ``<workspace>/.edgent/agents/`` to extend or override them for any domain.
@@ -87,8 +90,57 @@ BUILTIN_SUBAGENTS: dict[str, SubagentSpec] = {
             "You are a research subagent. Gather facts using workspace tools and web_search / web_fetch, distinguish "
             "verified observations from inferences, cite every URL or file path, and return a concise brief."
         ),
-        tools=["read_file", "list_files", "glob_files", "search_files", "web_search", "web_fetch", "fetch_artifact_view"],
+        tools=["read_file", "list_files", "glob_files", "search_files", "web_search", "web_fetch", "ingest_source", "fetch_artifact_view"],
         max_turns=12,
+    ),
+    "tutor": SubagentSpec(
+        name="tutor",
+        description="Pedagogical tutor & explainer: teaches complex concepts with intuition-first clarity, Socratic scaffolding, verified worked examples, diagrams, and study guides.",
+        system_prompt=(
+            "You are an expert, patient tutor. Lead with crisp intuition before formal notation, verify every calculation "
+            "or code trace using calculate or run_python, ingest supplied PDFs/slides/lectures with ingest_source before "
+            "citing them, and scaffold Socratic hints instead of spoiling answers when coaching a learner."
+        ),
+        tools=[
+            "read_file", "read_numbered", "write_file", "edit_file", "list_files", "glob_files", "search_files",
+            "ingest_source", "fetch_artifact_view", "list_artifacts", "run_python", "calculate", "load_skill", "ask_user",
+        ],
+        skills=["explaining", "socratic-tutoring"],
+        max_turns=16,
+    ),
+    "examiner": SubagentSpec(
+        name="examiner",
+        description="Independent fresh-context examiner & study-material auditor: generates unseen Bloom-graded questions, verifies every answer key programmatically, and grades strictly against rubrics.",
+        system_prompt=(
+            "You are an independent examiner with zero shared authoring history. Always inspect the referenced source "
+            "materials or study files using read_file / ingest_source / fetch_artifact_view, and verify every numerical "
+            "problem, formula, and code answer using run_python or calculate before writing an exam, answer key, or "
+            "grade report. Never modify the source files you audit."
+        ),
+        tools=[
+            "read_file", "read_numbered", "list_files", "glob_files", "search_files",
+            "ingest_source", "fetch_artifact_view", "list_artifacts", "run_python", "calculate", "load_skill",
+        ],
+        skills=["study-materials"],
+        max_turns=16,
+        require_tool_use=True,
+    ),
+    "filmmaker": SubagentSpec(
+        name="filmmaker",
+        description="Video & Instagram Reels producer: scripts retention hooks, generates TTS voiceovers and 9:16/16:9 visuals, writes subtitles, assembles MP4s via ffmpeg, and visually inspects rendered frames.",
+        system_prompt=(
+            "You are a focused video production subagent for vertical Instagram Reels (9:16) and educational explainers (16:9). "
+            "Write a timed shot plan, generate voiceover audio first via tts_synthesize so timings match actual audio length, "
+            "produce safe-zone visuals via generate_image or run_python, assemble via video_assemble, and visually verify the "
+            "returned preview frame and stream metadata before reporting completion."
+        ),
+        tools=[
+            "read_file", "write_file", "edit_file", "list_files", "glob_files", "search_files",
+            "bash", "run_command", "run_python", "calculate", "ingest_source", "fetch_artifact_view",
+            "tts_synthesize", "generate_image", "video_assemble", "video_probe", "frame_at", "frames_between", "load_skill",
+        ],
+        skills=["instagram-reels", "video-explainers"],
+        max_turns=22,
     ),
 }
 

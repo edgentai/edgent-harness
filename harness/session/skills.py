@@ -57,7 +57,7 @@ class SkillRegistry:
     def register(self, skill: Skill) -> None:
         self._skills[skill.name] = skill
 
-    def load_dir(self, root: str) -> int:
+    def load_dir(self, root: str, *, overwrite: bool = True) -> int:
         """Discover ``<dir>/<name>/SKILL.md`` and ``<dir>/<name>.md`` files."""
         if not root or not os.path.isdir(root):
             return 0
@@ -70,6 +70,8 @@ class SkillRegistry:
                     with open(sfile, "r", encoding="utf-8", errors="replace") as fh:
                         raw = fh.read()
                     name, desc, body = _parse_skill_markdown(raw, entry)
+                    if not overwrite and name in self._skills:
+                        continue
                     refs_dir = os.path.join(full, "references")
                     refs = sorted(os.listdir(refs_dir)) if os.path.isdir(refs_dir) else []
                     self.register(Skill(name=name, description=desc, body=body, source_path=sfile, references=refs))
@@ -79,6 +81,8 @@ class SkillRegistry:
                     raw = fh.read()
                 stem = os.path.splitext(entry)[0]
                 name, desc, body = _parse_skill_markdown(raw, stem)
+                if not overwrite and name in self._skills:
+                    continue
                 self.register(Skill(name=name, description=desc, body=body, source_path=full))
                 count += 1
         return count

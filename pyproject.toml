@@ -20,3 +20,4 @@ include = ["harness*"]
 
 [tool.setuptools.package-data]
 "harness.prompts" = ["*.md"]
+"harness.skills" = ["*/*.md"]
